@@ -1,0 +1,61 @@
+--- /tmp/claude-1000/s/278685586782/scratchpad/sw/MultipartParser.orig.java	2026-12-05 00:24:04.858477306 +0100
++++ src/patched/java/org/springframework/http/codec/multipart/MultipartParser.java	2026-12-05 00:24:52.701566997 +0100
+@@ -164,6 +164,20 @@
+ 		}
+ 	}
+ 
++	/**
++	 * Gives back, in front of {@code buffer}, the first byte of the delimiter suffix that was in the previous buffer
++	 * (and was released or removed with the delimiter), so that HeadersState sees the whole suffix. The suffix is either
++	 * CR LF or - -, so its first byte follows from its second.
++	 */
++	private static DataBuffer withSuffixStart(DataBuffer buffer) {
++		byte second = buffer.getByte(buffer.readPosition());
++		DataBuffer joined = buffer.factory().allocateBuffer(buffer.readableByteCount() + 1);
++		joined.write((byte) (second == '\n' ? '\r' : '-'));
++		joined.write(buffer);
++		DataBufferUtils.release(buffer);
++		return joined;
++	}
++
+ 	void emitHeaders(HttpHeaders headers) {
+ 		if (logger.isTraceEnabled()) {
+ 			logger.trace("Emitting headers: " + headers);
+@@ -336,10 +350,13 @@
+ 				if (logger.isTraceEnabled()) {
+ 					logger.trace("First boundary found @" + endIdx + " in " + buf);
+ 				}
+-				DataBuffer preambleBuffer = buf.split(endIdx - 1);
++				// As in BodyState: when the match ends on the first readable byte, the first byte of the two-byte suffix
++				// was in the previous buffer, which is already released
++				boolean suffixSplit = (endIdx - 1) < buf.readPosition();
++				DataBuffer preambleBuffer = buf.split(suffixSplit ? buf.readPosition() : endIdx - 1);
+ 				DataBufferUtils.release(preambleBuffer);
+ 
+-				changeState(this, new HeadersState(), buf);
++				changeState(this, new HeadersState(), suffixSplit ? withSuffixStart(buf) : buf);
+ 			}
+ 			else {
+ 				DataBufferUtils.release(buf);
+@@ -581,7 +598,11 @@
+ 		public void onNext(DataBuffer buffer) {
+ 			int endIdx = this.boundary.match(buffer);
+ 			if (endIdx != -1) {
+-				DataBuffer boundaryBuffer = buffer.split(endIdx - 1);
++				// The delimiter is followed by two bytes (CR LF, or - -) that HeadersState must see. When the match
++				// ends on the first readable byte of this buffer, the first of those two bytes is the last byte of
++				// the previous buffer: there is nothing to split off before it in this buffer.
++				boolean suffixSplit = (endIdx - 1) < buffer.readPosition();
++				DataBuffer boundaryBuffer = buffer.split(suffixSplit ? buffer.readPosition() : endIdx - 1);
+ 				if (logger.isTraceEnabled()) {
+ 					logger.trace("Boundary found @" + endIdx + " in " + buffer);
+ 				}
+@@ -635,7 +656,7 @@
+ 					}
+ 				}
+ 
+-				changeState(this, new HeadersState(), buffer);
++				changeState(this, new HeadersState(), suffixSplit ? withSuffixStart(buffer) : buffer);
+ 			}
+ 			else {
+ 				enqueue(buffer);
